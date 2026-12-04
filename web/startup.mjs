@@ -12,6 +12,7 @@ if (host) {
   }
   globalThis.playgroundFiles = {
     ...host,
+    workspace: true,
     open: (...args) => select('open', args),
     saveAs: (...args) => select('saveAs', args),
     persist: async (...args) => host.persist(...args),

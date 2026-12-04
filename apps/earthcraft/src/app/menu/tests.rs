@@ -2,6 +2,20 @@ use super::*;
 use earthcraft_core::language::Lang;
 
 #[test]
+fn workspace_help_keeps_local_controls_and_about() {
+    let state = MenuState {
+        workspace: true,
+        ..MenuState::default()
+    };
+    assert!(state.visible(Action::Help));
+    assert!(state.visible(Action::About));
+    for action in [Action::Documentation, Action::ReportIssue] {
+        assert!(!state.visible(action));
+        assert!(MenuState::default().visible(action));
+    }
+}
+
+#[test]
 fn menu_catalog_has_translated_labels_populated_sections_and_unique_shortcuts() {
     use commands::Section;
     for lang in Lang::ALL {

@@ -181,6 +181,7 @@ impl Action {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct MenuState {
+    pub workspace: bool,
     pub image: bool,
     pub undo: bool,
     pub redo: bool,
@@ -194,6 +195,10 @@ pub(super) struct MenuState {
     pub fullscreen: bool,
 }
 impl MenuState {
+    pub(super) fn visible(self, action: Action) -> bool {
+        !self.workspace || !matches!(action, Action::Documentation | Action::ReportIssue)
+    }
+
     pub(super) fn enabled(self, action: Action) -> bool {
         match action {
             Action::Screenshot => self.image,
@@ -224,7 +229,7 @@ pub(super) fn draw_menu(ui: &mut egui::Ui, lang: Lang, state: MenuState) -> Opti
         ui.menu_button(section.label(lang), |ui| {
             for action in Action::ALL
                 .into_iter()
-                .filter(|action| action.section() == section)
+                .filter(|action| action.section() == section && state.visible(*action))
             {
                 let mut item = egui::Button::new(action.label(lang));
                 if let Some(checked) = state.checked(action) {

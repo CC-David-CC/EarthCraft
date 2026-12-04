@@ -151,6 +151,7 @@ pub(crate) struct App {
     ui_scale_edit: f32, // slider value while dragging (committed on release)
     show_settings: bool,
     show_about: bool,
+    in_workspace: bool,
     show_shortcuts: bool,
 
     wayback_list: Vec<WaybackRelease>,
@@ -328,6 +329,10 @@ impl App {
             applied_ui_scale: 0.0,
             show_settings: false,
             show_about: false,
+            #[cfg(target_arch = "wasm32")]
+            in_workspace: web::in_workspace(),
+            #[cfg(not(target_arch = "wasm32"))]
+            in_workspace: false,
             show_shortcuts: false,
             wayback_list: vec![],
             wayback_idx: 0,

@@ -192,6 +192,10 @@ fn get(o: &JsValue, k: &str) -> JsValue {
     js_sys::Reflect::get(o, &k.into()).unwrap_or(JsValue::UNDEFINED)
 }
 
+pub(super) fn in_workspace() -> bool {
+    get(&get(&js_sys::global(), "playgroundFiles"), "workspace").as_bool() == Some(true)
+}
+
 /// `playgroundFiles[method](...args)`; None when the page has none or it threw.
 fn call(method: &str, args: &[JsValue]) -> Option<JsValue> {
     let api = Some(get(&js_sys::global(), "playgroundFiles")).filter(JsValue::is_object)?;

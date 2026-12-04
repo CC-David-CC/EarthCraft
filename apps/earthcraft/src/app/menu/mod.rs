@@ -142,6 +142,7 @@ impl App {
 impl App {
     fn menu_state(&self, ctx: &egui::Context) -> MenuState {
         MenuState {
+            workspace: self.in_workspace,
             image: self.image.is_some(),
             undo: ctx.egui_wants_keyboard_input() || self.ruler_paths.can_undo(),
             redo: ctx.egui_wants_keyboard_input() || self.ruler_paths.can_redo(),

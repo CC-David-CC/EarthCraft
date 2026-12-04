@@ -4,6 +4,7 @@ use eframe::egui;
 impl App {
     pub(in crate::app) fn menu_windows(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
+        let in_workspace = self.in_workspace;
         egui::Window::new(lang.text("menu-about-action"))
             .id(egui::Id::new("about-earthcraft"))
             .open(&mut self.show_about)
@@ -15,10 +16,12 @@ impl App {
                     &[("version", env!("CARGO_PKG_VERSION").into())],
                 ));
                 ui.label(lang.text("about-description"));
-                ui.hyperlink_to(
-                    lang.text("about-project-link"),
-                    "https://github.com/therichronicles/EarthCraft",
-                );
+                if !in_workspace {
+                    ui.hyperlink_to(
+                        lang.text("about-project-link"),
+                        "https://github.com/therichronicles/EarthCraft",
+                    );
+                }
                 ui.label(env!("CARGO_PKG_LICENSE"));
             });
         egui::Window::new(lang.text("menu-controls-help"))
