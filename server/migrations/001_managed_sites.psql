@@ -10,7 +10,8 @@ GRANT USAGE ON SCHEMA webos_earthcraft TO :"files_role";
 CREATE FUNCTION webos_earthcraft.managed_sites() RETURNS jsonb
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
     WITH viewer AS MATERIALIZED (SELECT webos_teams.actor('read') AS who),
-    work AS MATERIALIZED (SELECT j FROM jsonb_array_elements(webos_field_service.my_visits()) j),
+    work AS MATERIALIZED (SELECT j FROM jsonb_array_elements(webos_field_service.my_visits()) j
+        WHERE j->>'acceptedRevision' IS NULL),
     linked AS MATERIALIZED (
         SELECT r.business,r.manager,(r.unit_context->>'portfolio')::uuid AS portfolio,
             r.unit_context->>'book' AS book,r.unit_context->>'property' AS property,
@@ -69,6 +70,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
                 WHERE (m.business,m.manager,m.portfolio,m.book,m.property)=
                     (p.business,p.manager,p.portfolio,p.book,p.property_record->>'id')
                   AND (v.branch,v.job,v.visit)=(t.branch,t.job,t.visit)
+                  AND v.ready
                   AND a.revoked_at IS NULL AND a.expires_at>clock_timestamp()
                   AND (p.manager_access OR w.j IS NOT NULL)
             ) q

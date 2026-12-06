@@ -1,0 +1,141 @@
+BEGIN;
+
+CREATE TABLE webos_earthcraft.store_link (
+    business uuid NOT NULL REFERENCES webos_teams.business,
+    manager text NOT NULL,
+    portfolio uuid NOT NULL,
+    book text NOT NULL,
+    property text NOT NULL,
+    plan uuid REFERENCES webos_assets.service_plan,
+    stockroom uuid,
+    locations text[] NOT NULL DEFAULT '{}',
+    PRIMARY KEY(business,manager,portfolio,book,property),
+    FOREIGN KEY(business,stockroom) REFERENCES webos_teams.project(business,project) ON DELETE CASCADE,
+    CHECK(plan IS NOT NULL OR stockroom IS NOT NULL),
+    CHECK((stockroom IS NULL AND cardinality(locations)=0) OR (stockroom IS NOT NULL AND cardinality(locations) BETWEEN 1 AND 20))
+);
+ALTER TABLE webos_earthcraft.store_link ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON webos_earthcraft.store_link FROM PUBLIC;
+
+CREATE FUNCTION webos_earthcraft.store_properties(who text)
+RETURNS TABLE(portfolio uuid, title text, revision text, book text, property jsonb)
+LANGUAGE sql SET search_path=pg_catalog AS $$
+    WITH projects AS MATERIALIZED (
+        SELECT f.*,webos_property.read_native(f.subject,f.id,f.ordinal) AS doc
+        FROM webos_files.current_app_project f WHERE (f.subject,f.codec)=(who,'property-management/1-json-1')
+    )
+    SELECT f.id,f.title,f.id::text||'.'||f.ordinal,b.book,p
+    FROM projects f CROSS JOIN LATERAL (
+        SELECT 'default'::text AS book,f.doc#>'{collections,properties}' AS properties
+        WHERE f.doc->>'format'='property-management-backup'
+        UNION ALL
+        SELECT x->>'id',x#>'{backup,collections,properties}' FROM jsonb_array_elements(f.doc->'books') x
+    ) b CROSS JOIN LATERAL jsonb_array_elements(b.properties) p
+$$;
+
+CREATE FUNCTION webos_earthcraft.store_link_options(team uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+DECLARE who text:=webos_teams.actor('read');
+BEGIN
+    IF team IS NULL THEN
+        RETURN jsonb_build_object('businesses',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'name',name)
+            ORDER BY name,id) FROM webos_teams.my_businesses() WHERE role='manager'),'[]'));
+    END IF;
+    IF NOT EXISTS(SELECT FROM webos_teams.member WHERE (business,subject,role)=(team,who,'manager')) THEN
+        RAISE EXCEPTION 'Business manager required' USING ERRCODE='42501';
+    END IF;
+    RETURN jsonb_build_object('properties',coalesce((
+        SELECT jsonb_agg(jsonb_build_object('project',p.portfolio,'book',p.book,'id',p.property->>'id',
+            'name',p.property->>'name','title',p.title) ORDER BY p.title,p.property->>'name')
+        FROM webos_earthcraft.store_properties(who) p),'[]'),
+        'plans',coalesce((SELECT jsonb_agg(s) FROM jsonb_array_elements(webos_assets.service_list(true)->'schedules') s
+            JOIN webos_assets.service_plan p ON (p.id,p.business,p.manager)=((s->>'id')::uuid,team,who)),'[]'),
+        'stockrooms',coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.project,'title',f.title,'locations',
+            webos_inventory.read_native(f.subject,f.id,f.ordinal)#>'{backup,data,locations}') ORDER BY f.title,p.project)
+            FROM webos_teams.project p JOIN webos_files.current_app_project f
+            ON (f.subject,f.id,f.codec)=(p.owner_subject,p.item,'inventory/1-json-1')
+            WHERE (p.business,p.owner_subject,p.kind)=(team,who,'inventory')),'[]'),
+        'links',coalesce((SELECT jsonb_agg(to_jsonb(l) - ARRAY['business','manager']) FROM webos_earthcraft.store_link l
+            WHERE (l.business,l.manager)=(team,who)),'[]'));
+END
+$$;
+
+CREATE FUNCTION webos_earthcraft.save_store_link(team uuid,portfolio_id uuid,book_id text,property_id text,
+    service_plan uuid,stockroom_id uuid,route text[]) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+DECLARE who text:=webos_teams.manager(team);
+BEGIN
+    IF NOT EXISTS(SELECT FROM webos_earthcraft.store_properties(who) p
+        WHERE (p.portfolio,p.book,p.property->>'id')=(portfolio_id,book_id,property_id)) THEN
+        RAISE EXCEPTION 'Choose a saved property' USING ERRCODE='WF409';
+    END IF;
+    IF service_plan IS NOT NULL AND NOT EXISTS(SELECT FROM webos_assets.service_plan p
+        WHERE (p.id,p.business,p.manager)=(service_plan,team,who)) THEN
+        RAISE EXCEPTION 'Choose a service schedule for this business' USING ERRCODE='42501';
+    END IF;
+    IF stockroom_id IS NOT NULL THEN
+        PERFORM webos_inventory.indoor_stockroom(team,stockroom_id,route);
+    END IF;
+    IF service_plan IS NULL AND stockroom_id IS NULL THEN
+        DELETE FROM webos_earthcraft.store_link WHERE (business,manager,portfolio,book,property)=
+            (team,who,portfolio_id,book_id,property_id);
+    ELSE
+        INSERT INTO webos_earthcraft.store_link(business,manager,portfolio,book,property,plan,stockroom,locations)
+        VALUES(team,who,portfolio_id,book_id,property_id,service_plan,stockroom_id,route)
+        ON CONFLICT(business,manager,portfolio,book,property) DO UPDATE SET
+            plan=excluded.plan,stockroom=excluded.stockroom,locations=excluded.locations;
+    END IF;
+    RETURN jsonb_build_object('saved',true);
+END
+$$;
+
+CREATE FUNCTION webos_earthcraft.store_sites() RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+    WITH viewer AS MATERIALIZED (SELECT webos_teams.actor('read') AS who),
+    assignments AS MATERIALIZED (
+        SELECT j FROM jsonb_array_elements(webos_field_service.my_visits()) j
+    ), links AS MATERIALIZED (
+        SELECT l.*,v.who=l.manager AS manager_access,
+            webos_inventory.indoor_access(l.business,l.stockroom,v.who) AS stock_access,
+            p.current_visit,worker.j AS assigned
+        FROM viewer v JOIN webos_earthcraft.store_link l ON true
+        JOIN webos_teams.member owner ON (owner.business,owner.subject,owner.role)=(l.business,l.manager,'manager')
+        LEFT JOIN webos_assets.service_plan p ON (p.id,p.business,p.manager)=(l.plan,l.business,l.manager)
+        LEFT JOIN webos_assets.service_visit a ON (a.plan,a.assignment,a.worker)=(p.id,p.current_visit,v.who)
+        LEFT JOIN assignments worker ON worker.j->>'assignment'=a.assignment::text
+        WHERE v.who=l.manager OR worker.j IS NOT NULL OR webos_inventory.indoor_access(l.business,l.stockroom,v.who)
+    ), properties AS MATERIALIZED (
+        SELECT s.*,m.manager FROM (SELECT DISTINCT manager FROM links) m
+        CROSS JOIN LATERAL webos_earthcraft.store_properties(m.manager) s
+    )
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'id',l.business::text||'.'||l.portfolio::text||'.'||l.book||'.'||l.property,
+        'business',b.id,'businessName',b.name,'name',s.property->>'name',
+        'latitude',s.property#>'{coordinates,latitude}','longitude',s.property#>'{coordinates,longitude}',
+        'property',CASE WHEN l.manager_access THEN jsonb_build_object(
+            'project',l.portfolio,'revision',s.revision,'book',l.book,'id',l.property) END,
+        'servicePlan',CASE WHEN l.manager_access THEN l.plan END,
+        'inventory',CASE WHEN l.stock_access THEN jsonb_build_object(
+            'business',l.business,'stockroom',l.stockroom,'locations',l.locations) END,
+        'visits',CASE WHEN l.manager_access AND v.detail IS NOT NULL THEN jsonb_build_array(v.detail)
+            WHEN l.assigned IS NOT NULL THEN jsonb_build_array(l.assigned - ARRAY['notes','business','businessName','acceptedRevision','revision'])
+            ELSE '[]' END,'reports','[]'::jsonb) ORDER BY b.name,s.property->>'name'),'[]')
+    FROM links l JOIN webos_teams.business b ON b.id=l.business
+    JOIN properties s ON (s.manager,s.portfolio,s.book,s.property->>'id')=(l.manager,l.portfolio,l.book,l.property)
+    LEFT JOIN LATERAL (
+        SELECT jsonb_build_object('assignment',a.id,'project',t.item,'revision',f.id::text||'.'||f.ordinal,
+            'branch',t.branch,'job',t.job,'id',t.visit,'date',v.scheduled,'title',v.title) AS detail
+        FROM webos_field_service.visit_assignment a JOIN webos_field_service.visit_target t ON t.id=a.target
+        JOIN webos_field_service.active_project f ON (f.subject,f.id)=(t.owner_subject,t.item)
+        CROSS JOIN LATERAL webos_field_service.saved_visits(webos_field_service.read_fields(f.subject,f.id,f.ordinal)) v
+        WHERE l.manager_access AND (a.business,a.id)=(l.business,l.current_visit)
+            AND (v.branch,v.job,v.visit)=(t.branch,t.job,t.visit) AND a.revoked_at IS NULL
+    ) v ON true
+$$;
+
+REVOKE ALL ON FUNCTION webos_earthcraft.store_properties(text),webos_earthcraft.store_link_options(uuid),
+    webos_earthcraft.store_sites(),webos_earthcraft.save_store_link(uuid,uuid,text,text,uuid,uuid,text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_earthcraft.store_link_options(uuid),webos_earthcraft.store_sites(),
+    webos_earthcraft.save_store_link(uuid,uuid,text,text,uuid,uuid,text[]) TO :"files_role";
+
+COMMIT;
