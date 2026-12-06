@@ -187,7 +187,37 @@ impl App {
             .and_then(|p| pick_basis.pick(rect, p));
 
         let start_ruler_path = self.ruler && ruler_input::starts_new_path(&resp);
-        if !ruler_captured && !start_ruler_path && resp.double_clicked() {
+        #[cfg(target_arch = "wasm32")]
+        let selected_site = !self.ruler
+            && self.explorer.active == earthcraft_core::body::Body::Earth
+            && resp.clicked()
+            && resp.interact_pointer_pos().is_some_and(|pointer| {
+                let selected = super::web::with_managed_sites(|sites| {
+                    sites
+                        .iter()
+                        .filter_map(|site| {
+                            let position = pick_basis.project(
+                                pick_basis.surface_position(site.latitude, site.longitude),
+                                rect,
+                            )?;
+                            let distance = position.distance(pointer);
+                            (rect.contains(position)
+                                && distance <= super::web::MANAGED_SITE_PICK_RADIUS_PX)
+                                .then_some((distance, site))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, site)| site.id.clone())
+                });
+                if let Some(site) = selected {
+                    super::web::select_managed_site(&site);
+                    true
+                } else {
+                    false
+                }
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        let selected_site = false;
+        if !selected_site && !ruler_captured && !start_ruler_path && resp.double_clicked() {
             if let Some((la, lo)) = resp
                 .interact_pointer_pos()
                 .filter(|p| rect.contains(*p))

@@ -24,6 +24,8 @@ const OWN: [&str; 2] = ["/tmp", "/.cache"];
 const DROPS: &str = "/tmp/EarthCraft dropped";
 /// Where a file opened from the computer is kept.
 const FROM_COMPUTER: &str = "/EarthCraft/Opened";
+const MANAGED_SITE_ALTITUDE_KM: f64 = 20.0;
+pub(super) const MANAGED_SITE_PICK_RADIUS_PX: f32 = 12.0;
 
 /// What a file dialog was for (see [`rfd`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -75,6 +77,13 @@ pub(super) struct WorkspacePlaces {
     dirty: bool,
 }
 
+pub(super) struct ManagedSite {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) latitude: f64,
+    pub(super) longitude: f64,
+}
+
 thread_local! {
     static CTX: OnceCell<egui::Context> = const { OnceCell::new() };
     static READ_REVISIONS: RefCell<BTreeMap<PathBuf, String>> = const { RefCell::new(BTreeMap::new()) };
@@ -88,6 +97,41 @@ thread_local! {
     static SAVED: RefCell<Vec<(PathBuf, Kind)>> = const { RefCell::new(Vec::new()) };
     /// Dropped files whose bytes are in memory now, for the next frame.
     static DROPPED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    static MANAGED_SITES: RefCell<Vec<ManagedSite>> = const { RefCell::new(Vec::new()) };
+    static FOCUS_MANAGED_SITE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn replace_managed_sites(values: JsValue) {
+    if !js_sys::Array::is_array(&values) {
+        return;
+    }
+    let sites = js_sys::Array::from(&values)
+        .iter()
+        .filter_map(|value| {
+            let get = |name: &str| js_sys::Reflect::get(&value, &name.into()).ok();
+            let latitude = get("latitude")?.as_f64()?;
+            let longitude = get("longitude")?.as_f64()?;
+            if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+                return None;
+            }
+            Some(ManagedSite {
+                id: get("id")?.as_string()?,
+                name: get("name")?.as_string()?,
+                latitude,
+                longitude,
+            })
+        })
+        .collect();
+    MANAGED_SITES.replace(sites);
+    repaint();
+}
+
+pub(super) fn with_managed_sites<T>(visit: impl FnOnce(&[ManagedSite]) -> T) -> T {
+    MANAGED_SITES.with_borrow(|sites| visit(sites))
+}
+
+pub(super) fn select_managed_site(id: &str) {
+    call("selectManagedSite", &[id.into()]);
 }
 
 fn repaint() {
@@ -535,6 +579,16 @@ impl ::eframe::App for Web {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut ::eframe::Frame) {
+        if let Some(id) = FOCUS_MANAGED_SITE.take()
+            && let Some((lat, lon)) = with_managed_sites(|sites| {
+                sites
+                    .iter()
+                    .find(|site| site.id == id)
+                    .map(|site| (site.latitude, site.longitude))
+            })
+        {
+            self.app.fly_to(lat, lon, MANAGED_SITE_ALTITUDE_KM);
+        }
         ::eframe::App::logic(&mut self.app, ctx, frame);
     }
 
@@ -571,6 +625,18 @@ fn start(creator: Creator) -> ::eframe::Result {
     call(
         "onOpen",
         &[Closure::<dyn Fn(JsValue)>::new(|file| opened(file, None)).into_js_value()],
+    );
+    call(
+        "onManagedSites",
+        &[Closure::<dyn Fn(JsValue)>::new(replace_managed_sites).into_js_value()],
+    );
+    call(
+        "onFocusManagedSite",
+        &[Closure::<dyn Fn(JsValue)>::new(|site: JsValue| {
+            FOCUS_MANAGED_SITE.replace(site.as_string());
+            repaint();
+        })
+        .into_js_value()],
     );
     wasm_bindgen_futures::spawn_local(async move {
         let document = web_sys::window()

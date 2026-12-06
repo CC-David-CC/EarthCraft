@@ -1,13 +1,39 @@
 use super::App;
 use earthcraft_core::camera::Basis;
 use earthcraft_data::boundaries::BoundarySnapshot;
-use eframe::egui::{self, Align2, Color32, Rect, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, Vec2};
 #[cfg(test)]
 mod benchmarks;
 mod cache;
 mod projected;
 pub(super) use cache::OverlayCache;
 use cache::{OverlayLayers, OverlayStyle, OverlayView};
+
+fn draw_placemark(
+    painter: &egui::Painter,
+    position: Pos2,
+    name: &str,
+    tint: Color32,
+    map_scale: f32,
+) {
+    painter.circle_filled(position, 6.0, tint);
+    painter.circle_stroke(position, 6.0, Stroke::new(1.5_f32, Color32::BLACK));
+    let label = position + Vec2::new(9.0, -9.0);
+    painter.text(
+        label + Vec2::new(1.0, 1.0),
+        Align2::LEFT_BOTTOM,
+        name,
+        crate::app::fonts::map_font(painter.ctx(), 13.0 * map_scale),
+        Color32::BLACK,
+    );
+    painter.text(
+        label,
+        Align2::LEFT_BOTTOM,
+        name,
+        crate::app::fonts::map_font(painter.ctx(), 13.0 * map_scale),
+        Color32::WHITE,
+    );
+}
 
 impl App {
     pub(super) fn invalidate_font_layout(&mut self) {
@@ -104,24 +130,27 @@ impl App {
             if let Some(s) = basis.project(basis.surface_position(pm.lat, pm.lon), rect)
                 && rect.contains(s)
             {
-                painter.circle_filled(s, 6.0, Color32::from_rgb(255, 200, 0));
-                painter.circle_stroke(s, 6.0, Stroke::new(1.5_f32, Color32::BLACK));
-                let tp = s + Vec2::new(9.0, -9.0);
-                painter.text(
-                    tp + Vec2::new(1.0, 1.0),
-                    Align2::LEFT_BOTTOM,
-                    &pm.name,
-                    crate::app::fonts::map_font(painter.ctx(), 13.0 * ms),
-                    Color32::BLACK,
-                );
-                painter.text(
-                    tp,
-                    Align2::LEFT_BOTTOM,
-                    &pm.name,
-                    crate::app::fonts::map_font(painter.ctx(), 13.0 * ms),
-                    Color32::WHITE,
-                );
+                draw_placemark(painter, s, &pm.name, Color32::from_rgb(255, 200, 0), ms);
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.explorer.active == earthcraft_core::body::Body::Earth {
+            super::web::with_managed_sites(|sites| {
+                for site in sites {
+                    if let Some(position) =
+                        basis.project(basis.surface_position(site.latitude, site.longitude), rect)
+                        && rect.contains(position)
+                    {
+                        draw_placemark(
+                            painter,
+                            position,
+                            &site.name,
+                            Color32::from_rgb(79, 197, 242),
+                            ms,
+                        );
+                    }
+                }
+            });
         }
     }
 }
