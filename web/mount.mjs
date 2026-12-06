@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import {installManagedSites} from './managed-sites.mjs';
+
 const validRevision = /^[a-f0-9]{64}$/;
 const invalid = /[\\/:\u0000-\u001f]/;
 const nasaTile = /^https:\/\/gibs\.earthdata\.nasa\.gov\/wmts\/epsg3857\/best\/BlueMarble_ShadedRelief_Bathymetry\/default\/GoogleMapsCompatible_Level8\/([0-8])\/(\d{1,3})\/(\d{1,3})\.jpeg$/;
@@ -36,7 +38,7 @@ export function mount(host) {
   status.textContent = 'Starting EarthCraft…';
   element.append(style, frame, status);
 
-  let context, opened, releaseWriter, bound;
+  let context, opened, releaseWriter, bound, managed, setManagedPins, focusManagedPin;
   let unsaved = false;
   let transferring = false;
   let pending = Promise.resolve();
@@ -104,6 +106,9 @@ export function mount(host) {
 
   frame.earthcraftWorkspace = {
     onOpen(callback) { opened = callback; },
+    onManagedSites(callback) { setManagedPins = callback; managed?.displayPins(); },
+    onFocusManagedSite(callback) { focusManagedPin = callback; },
+    selectManagedSite(id) { managed?.select(id); },
     ready() { startReady(); },
     fail(message) { startFailed(Error(message)); },
     setUnsaved(dirty) { unsaved = dirty; },
@@ -159,6 +164,10 @@ export function mount(host) {
     context = await host.storage.workspaceFileContext();
     if (context.owner !== owner) throw Error('EarthCraft belongs to another Files workspace.');
     workspace();
+    if (session.public.kind === 'registered') {
+      managed = installManagedSites({host, owner, root: element, workspace, signal,
+        showPins: pins => setManagedPins?.(pins), focusPin: id => focusManagedPin?.(id)});
+    }
     frame.src = new URL('./native/index.html', import.meta.url).href;
     await started;
     workspace();

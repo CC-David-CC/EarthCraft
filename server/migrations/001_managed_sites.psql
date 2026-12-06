@@ -1,0 +1,93 @@
+BEGIN;
+
+CREATE SCHEMA webos_earthcraft;
+REVOKE ALL ON SCHEMA webos_earthcraft FROM PUBLIC;
+GRANT USAGE ON SCHEMA webos_earthcraft TO :"files_role";
+
+-- Turnover binds a scheduled visit to a property in its original accepted
+-- book. Follow the visit target to its current assignment while retaining the
+-- historical approved report and its manager-owned PDF.
+CREATE FUNCTION webos_earthcraft.managed_sites() RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+    WITH viewer AS MATERIALIZED (SELECT webos_teams.actor('read') AS who),
+    work AS MATERIALIZED (SELECT j FROM jsonb_array_elements(webos_field_service.my_visits()) j),
+    linked AS MATERIALIZED (
+        SELECT r.business,r.manager,(r.unit_context->>'portfolio')::uuid AS portfolio,
+            r.unit_context->>'book' AS book,r.unit_context->>'property' AS property,
+            r.assignment,a.target,t.item AS field_project,t.branch,t.job,t.visit,
+            r.visit_context,r.stage
+        FROM webos_turnover.report r
+        JOIN webos_field_service.visit_assignment a ON (a.id,a.business)=(r.assignment,r.business)
+        JOIN webos_field_service.visit_target t ON t.id=a.target
+        JOIN webos_teams.member manager ON (manager.business,manager.subject,manager.role)=(r.business,r.manager,'manager')
+        WHERE r.unit_context?&ARRAY['portfolio','book','property']
+    ), authorized AS MATERIALIZED (
+        SELECT l.*,true AS manager_access FROM linked l JOIN viewer v ON v.who=l.manager
+        UNION ALL
+        SELECT l.*,false FROM linked l
+        JOIN webos_field_service.visit_assignment a ON (a.business,a.target)=(l.business,l.target)
+        JOIN work w ON w.j->>'assignment'=a.id::text
+        JOIN viewer v ON v.who IS DISTINCT FROM l.manager
+    ), books AS MATERIALIZED (
+        SELECT a.business,a.manager,a.portfolio,a.book,a.manager_access,
+            f.id::text||'.'||f.ordinal AS property_revision,
+            webos_property.read_native(f.subject,f.id,f.ordinal) AS doc
+        FROM (SELECT DISTINCT business,manager,portfolio,book,manager_access FROM authorized) a
+        JOIN webos_files.current_app_project f ON (f.subject,f.id,f.codec)=(a.manager,a.portfolio,'property-management/1-json-1')
+    ), properties AS MATERIALIZED (
+        SELECT b.business,b.manager,b.portfolio,b.book,b.manager_access,b.property_revision,p AS property_record
+        FROM books b CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN b.doc->>'format'='property-management-backup'
+          THEN b.doc#>'{collections,properties}' ELSE (
+            SELECT x#>'{backup,collections,properties}' FROM jsonb_array_elements(b.doc->'books') x WHERE x->>'id'=b.book
+          ) END) p
+        WHERE b.manager_access OR EXISTS(SELECT FROM authorized a
+            WHERE (a.business,a.manager,a.portfolio,a.book,a.property)=(b.business,b.manager,b.portfolio,b.book,p->>'id'))
+    ), rows AS (
+        SELECT jsonb_build_object(
+            'id',p.business::text||'.'||p.portfolio::text||'.'||p.book||'.'||(p.property_record->>'id'),
+            'business',b.id,'businessName',b.name,'name',p.property_record->>'name',
+            'latitude',p.property_record#>'{coordinates,latitude}',
+            'longitude',p.property_record#>'{coordinates,longitude}',
+            'property',CASE WHEN p.manager_access THEN jsonb_build_object(
+                'project',p.portfolio,'revision',p.property_revision,'book',p.book,'id',p.property_record->>'id') END,
+            'visits',coalesce(active.items,'[]'),'reports',coalesce(approved.items,'[]')
+        ) AS site
+        FROM properties p JOIN webos_teams.business b ON b.id=p.business
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(row ORDER BY row->>'date',row->>'title',row->>'assignment') AS items
+            FROM (
+                SELECT DISTINCT CASE WHEN p.manager_access THEN jsonb_build_object(
+                    'assignment',a.id,'project',t.item,'revision',f.id::text||'.'||f.ordinal,
+                    'branch',t.branch,'job',t.job,'id',t.visit,
+                    'date',v.scheduled,'title',v.title)
+                    ELSE w.j - ARRAY['notes','business','businessName','acceptedRevision','revision'] END AS row
+                FROM authorized m JOIN webos_field_service.visit_target t ON t.id=m.target
+                JOIN webos_field_service.visit_assignment a ON (a.business,a.target)=(p.business,t.id)
+                JOIN webos_field_service.active_project f ON (f.subject,f.id)=(t.owner_subject,t.item)
+                CROSS JOIN LATERAL webos_field_service.saved_visits(webos_field_service.read_fields(f.subject,f.id,f.ordinal)) v
+                LEFT JOIN work w ON w.j->>'assignment'=a.id::text
+                WHERE (m.business,m.manager,m.portfolio,m.book,m.property)=
+                    (p.business,p.manager,p.portfolio,p.book,p.property_record->>'id')
+                  AND (v.branch,v.job,v.visit)=(t.branch,t.job,t.visit)
+                  AND a.revoked_at IS NULL AND a.expires_at>clock_timestamp()
+                  AND (p.manager_access OR w.j IS NOT NULL)
+            ) q
+        ) active ON true
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object('assignment',a.assignment,'title',a.visit_context->>'title','file',linked_pdf.file)
+                ORDER BY a.visit_context->>'date',a.assignment) AS items
+            FROM authorized a
+            CROSS JOIN LATERAL (SELECT webos_turnover.approved_pdf_file(a.assignment) AS file) linked_pdf
+            WHERE p.manager_access AND a.stage='approved' AND linked_pdf.file IS NOT NULL AND
+                (a.business,a.manager,a.portfolio,a.book,a.property)=
+                (p.business,p.manager,p.portfolio,p.book,p.property_record->>'id')
+        ) approved ON true
+    )
+    SELECT jsonb_build_object('sites',coalesce(jsonb_agg(site ORDER BY site->>'businessName',site->>'name',site->>'id'),'[]'))
+    FROM rows
+$$;
+
+REVOKE ALL ON FUNCTION webos_earthcraft.managed_sites() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_earthcraft.managed_sites() TO :"files_role";
+
+COMMIT;

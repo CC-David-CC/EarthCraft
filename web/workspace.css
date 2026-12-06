@@ -18,3 +18,27 @@
   font: 12px system-ui, sans-serif;
   overflow-wrap: anywhere;
 }
+
+.earthcraft-workspace-sites {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.earthcraft-sites-launcher {
+  justify-self: start;
+  margin: 4px 8px;
+}
+
+.earthcraft-work-sites {
+  width: min(34rem, 92vw);
+  max-height: 85dvh;
+  overflow: auto;
+}
+
+.earthcraft-work-sites section > button,
+.earthcraft-work-sites section > select {
+  margin: 4px;
+}
+
+.earthcraft-work-sites article {
+  margin-block: 8px;
+}
