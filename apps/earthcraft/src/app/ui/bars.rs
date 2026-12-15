@@ -1,73 +1,103 @@
 use super::super::App;
 use eframe::egui::{self, Rect};
 use emath::GuiRounding;
+
+const COMPACT_WORKSPACE_WIDTH_POINTS: f32 = 1050.0;
 impl App {
     pub(in crate::app) fn top_bar(&mut self, ui: &mut egui::Ui) {
         let lg = self.lang;
+        let compact = self.in_workspace && ui.available_width() < COMPACT_WORKSPACE_WIDTH_POINTS;
+        if compact && self.sidebar_before_compact.is_none() {
+            self.sidebar_before_compact = Some(self.sidebar_open);
+            self.sidebar_open = self.place_reveal_requested || self.ruler_reveal_requested;
+        } else if !compact && let Some(was_open) = self.sidebar_before_compact.take() {
+            self.sidebar_open = was_open;
+        }
         let mut field_rect = Rect::NOTHING;
         const BAR_MARGIN_POINTS: egui::Margin = egui::Margin::symmetric(8, 4);
         egui::Panel::top("top")
             .frame(egui::Frame::side_top_panel(&ui.global_style()).inner_margin(BAR_MARGIN_POINTS))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let sidebar_hint = if self.sidebar_open {
-                        lg.text("sidebar-hide-tooltip")
-                    } else {
-                        lg.text("sidebar-show-tooltip")
-                    };
-                    ui.toggle_value(&mut self.sidebar_open, "☰")
-                        .on_hover_text(sidebar_hint);
-                    #[cfg(target_os = "macos")]
-                    ui.strong("🌍 EarthCraft");
-                    #[cfg(not(target_os = "macos"))]
-                    ui.menu_button("🌍 EarthCraft", |ui| self.in_window_menu(ui));
-                    if ui.button(lg.text("top-explore-action")).clicked() {
-                        self.explorer.open = true;
-                    }
-                    for (name, body) in [
-                        (lg.text("top-earth"), earthcraft_core::body::Body::Earth),
-                        (lg.text("top-moon"), earthcraft_core::body::Body::Moon),
-                        (
-                            lg.text("top-custom-planet"),
-                            earthcraft_core::body::Body::Custom,
-                        ),
-                    ] {
-                        if ui.button(name).clicked() {
-                            self.flat_earth.open = false;
-                            self.explorer.choose(body, &self.file_jobs);
-                            if body == earthcraft_core::body::Body::Custom {
-                                self.explorer.open = true;
-                            }
-                            self.touch();
-                        }
-                    }
-                    ui.separator();
-
-                    field_rect = self.search_bar(ui);
-                    ui.separator();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button("⚙")
-                            .on_hover_text(lg.text("settings-open-tooltip"))
-                            .clicked()
-                        {
-                            self.show_settings = !self.show_settings;
-                        }
-                        if super::toolbar::screenshot_button(ui, self.image.is_some(), lg).clicked()
-                        {
-                            self.save_screenshot();
-                        }
-                        if super::toolbar::placemark_button(ui, lg).clicked() {
-                            self.run_menu_action(crate::app::menu::Action::Placemark, ui);
-                        }
-                        if super::toolbar::ruler_button(ui, &mut self.ruler, lg).clicked() {
-                            self.reveal_ruler();
-                        }
-                        super::status::show(ui, &self.status, self.status_file.as_ref());
+                if compact {
+                    ui.horizontal(|ui| {
+                        field_rect = self.search_bar(ui);
                     });
-                });
+                    ui.horizontal_wrapped(|ui| {
+                        self.top_bar_navigation(ui);
+                        self.top_bar_tools(ui);
+                    });
+                    if self.status != lg.text("app-ready-status") {
+                        ui.label(&self.status);
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        self.top_bar_navigation(ui);
+                        ui.separator();
+                        field_rect = self.search_bar(ui);
+                        ui.separator();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.top_bar_tools(ui);
+                            super::status::show(ui, &self.status, self.status_file.as_ref());
+                        });
+                    });
+                }
             });
         self.suggestion_popup(ui, field_rect);
+    }
+
+    fn top_bar_navigation(&mut self, ui: &mut egui::Ui) {
+        let lg = self.lang;
+        let sidebar_hint = if self.sidebar_open {
+            lg.text("sidebar-hide-tooltip")
+        } else {
+            lg.text("sidebar-show-tooltip")
+        };
+        ui.toggle_value(&mut self.sidebar_open, "☰")
+            .on_hover_text(sidebar_hint);
+        #[cfg(target_os = "macos")]
+        ui.strong("🌍 EarthCraft");
+        #[cfg(not(target_os = "macos"))]
+        ui.menu_button("🌍 EarthCraft", |ui| self.in_window_menu(ui));
+        if ui.button(lg.text("top-explore-action")).clicked() {
+            self.explorer.open = true;
+        }
+        for (name, body) in [
+            (lg.text("top-earth"), earthcraft_core::body::Body::Earth),
+            (lg.text("top-moon"), earthcraft_core::body::Body::Moon),
+            (
+                lg.text("top-custom-planet"),
+                earthcraft_core::body::Body::Custom,
+            ),
+        ] {
+            if ui.button(name).clicked() {
+                self.flat_earth.open = false;
+                self.explorer.choose(body, &self.file_jobs);
+                if body == earthcraft_core::body::Body::Custom {
+                    self.explorer.open = true;
+                }
+                self.touch();
+            }
+        }
+    }
+
+    fn top_bar_tools(&mut self, ui: &mut egui::Ui) {
+        let lg = self.lang;
+        if ui
+            .button("⚙")
+            .on_hover_text(lg.text("settings-open-tooltip"))
+            .clicked()
+        {
+            self.show_settings = !self.show_settings;
+        }
+        if super::toolbar::screenshot_button(ui, self.image.is_some(), lg).clicked() {
+            self.save_screenshot();
+        }
+        if super::toolbar::placemark_button(ui, lg).clicked() {
+            self.run_menu_action(crate::app::menu::Action::Placemark, ui);
+        }
+        if super::toolbar::ruler_button(ui, &mut self.ruler, lg).clicked() {
+            self.reveal_ruler();
+        }
     }
 
     /// Status below the map.

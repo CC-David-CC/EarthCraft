@@ -28,10 +28,24 @@ impl App {
             }
         }
 
+        let search_action = lg.text("search-submit-action");
+        let button_text_width = ui
+            .painter()
+            .layout_no_wrap(
+                search_action.to_owned(),
+                egui::TextStyle::Button.resolve(ui.style()),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x;
+        let reserved_width =
+            button_text_width + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+        let width = (SEARCH_FIELD_WIDTH_POINTS * self.settings.ui_scale.max(1.0))
+            .min((ui.available_width() - reserved_width).max(0.0));
         let r = ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .hint_text(lg.text("search-input-placeholder"))
-                .desired_width(SEARCH_FIELD_WIDTH_POINTS * self.settings.ui_scale.max(1.0)),
+                .desired_width(width),
         );
         if r.changed() {
             self.on_query_changed();
@@ -49,7 +63,7 @@ impl App {
                 }
             }
         }
-        if ui.button(lg.text("search-submit-action")).clicked() {
+        if ui.button(search_action).clicked() {
             self.sugg_open = false;
             self.start_search(ui);
         }

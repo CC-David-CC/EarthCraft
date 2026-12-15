@@ -141,6 +141,7 @@ pub(crate) struct App {
     ruler_point_editor: Option<ui::ruler::PointEditor>,
     cursor: Option<(f64, f64)>,
     sidebar_open: bool,
+    sidebar_before_compact: Option<bool>,
     sidebar_animating: bool,
     show_help: bool,
 
@@ -316,6 +317,7 @@ impl App {
             ruler_point_editor: None,
             cursor: None,
             sidebar_open: settings.sidebar.open,
+            sidebar_before_compact: None,
             sidebar_animating: false,
             show_help: false,
             ui_scale_edit: settings.ui_scale,

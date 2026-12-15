@@ -37,6 +37,10 @@ impl App {
                 },
             );
         self.sidebar_open = open;
+        // An automatic compact collapse must not overwrite the desktop preference.
+        if let Some(was_open) = self.sidebar_before_compact {
+            layout.open = was_open;
+        }
         self.settings.sidebar = layout;
     }
 }
